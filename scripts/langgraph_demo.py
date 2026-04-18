@@ -3,9 +3,29 @@
 Covers: memory injection, sub-agent delegation (Send API), human-in-the-loop
 approval (interrupt), session persistence (SqliteSaver), and streaming events.
 
+Supports three LLM backends selected via LLM_BACKEND env var:
+    - "claude"  : Anthropic Claude (default)
+    - "gpt-oss" : gpt-oss-120b via OpenAI-compatible endpoint
+    - "qwen3"   : Qwen3-32B via OpenAI-compatible endpoint
+
 Run:
-    pip install langgraph langchain-anthropic langgraph-checkpoint-sqlite
+    pip install langgraph langchain-anthropic langchain-openai \\
+        langgraph-checkpoint-sqlite
+
+    # Claude (default)
     ANTHROPIC_API_KEY=... python scripts/langgraph_demo.py
+
+    # gpt-oss-120b (self-hosted vLLM / OpenRouter / Together 등)
+    LLM_BACKEND=gpt-oss \\
+    GPT_OSS_BASE_URL=http://localhost:8000/v1 \\
+    GPT_OSS_API_KEY=sk-... \\
+        python scripts/langgraph_demo.py
+
+    # Qwen3-32B
+    LLM_BACKEND=qwen3 \\
+    QWEN3_BASE_URL=http://localhost:8001/v1 \\
+    QWEN3_API_KEY=sk-... \\
+        python scripts/langgraph_demo.py
 """
 
 from __future__ import annotations
@@ -14,7 +34,7 @@ import asyncio
 import os
 from typing import Annotated, TypedDict
 
-from langchain_anthropic import ChatAnthropic
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -73,8 +93,52 @@ def memory_node(state: AgentState) -> dict:
     return {"memory_block": fetch_memory()}
 
 
-# ---------- 4) Agent 노드 (LLM 호출) ----------
-llm = ChatAnthropic(model="claude-opus-4-7").bind_tools(TOOLS)
+# ---------- 4) LLM 백엔드 선택 (Claude / gpt-oss-120b / qwen3-32b) ----------
+def build_llm(backend: str) -> BaseChatModel:
+    """Return a LangChain chat model for the given backend.
+
+    OpenAI-compatible endpoints (vLLM, Ollama, OpenRouter, Together, Groq,
+    Fireworks 등)은 모두 ChatOpenAI의 base_url을 바꾸는 것만으로 사용 가능.
+    """
+    if backend == "claude":
+        from langchain_anthropic import ChatAnthropic
+
+        return ChatAnthropic(
+            model=os.environ.get("CLAUDE_MODEL", "claude-opus-4-7"),
+        )
+
+    if backend == "gpt-oss":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=os.environ.get("GPT_OSS_MODEL", "openai/gpt-oss-120b"),
+            base_url=os.environ.get(
+                "GPT_OSS_BASE_URL", "http://localhost:8000/v1"
+            ),
+            api_key=os.environ.get("GPT_OSS_API_KEY", "EMPTY"),
+            temperature=0.2,
+        )
+
+    if backend == "qwen3":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=os.environ.get("QWEN3_MODEL", "Qwen/Qwen3-32B"),
+            base_url=os.environ.get(
+                "QWEN3_BASE_URL", "http://localhost:8001/v1"
+            ),
+            api_key=os.environ.get("QWEN3_API_KEY", "EMPTY"),
+            temperature=0.2,
+        )
+
+    raise ValueError(
+        f"Unknown LLM_BACKEND={backend!r}. "
+        "Expected one of: claude, gpt-oss, qwen3."
+    )
+
+
+BACKEND = os.environ.get("LLM_BACKEND", "claude")
+llm = build_llm(BACKEND).bind_tools(TOOLS)
 
 
 def agent_node(state: AgentState) -> dict:
